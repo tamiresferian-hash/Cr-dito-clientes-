@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Organizador de Cartões por Mês de Expiração</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif}
+body{background:#f4f4f4;color:#222;padding:20px;line-height:1.5}
+.container{max-width:1100px;margin:0 auto;background:#fff;padding:20px;border:1px solid #ccc}
+h1{font-size:22px;margin-bottom:15px;border-bottom:2px solid #333;padding-bottom:8px}
+h2{font-size:18px;margin:20px 0 10px;border-bottom:1px solid #ccc;padding-bottom:5px}
+.field{margin-bottom:15px}
+label{display:block;font-weight:bold;margin-bottom:5px;font-size:14px}
+input[type=file],select{padding:8px;border:1px solid #999;background:#fff;width:100%;max-width:450px;font-size:14px}
+button{padding:10px 18px;background:#333;color:#fff;border:0;cursor:pointer;font-size:14px;margin:0 8px 8px 0}
+button:hover{background:#555}button:disabled{background:#999;cursor:not-allowed}
+.info,.aviso{font-size:13px;color:#555;margin-top:5px}
+.status{margin:15px 0;padding:10px;border:1px solid #ccc;background:#fafafa;font-size:14px;white-space:pre-wrap}
+.status.ok{border-color:#2e7d32;background:#e8f5e9}.status.erro{border-color:#c62828;background:#ffebee}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
+th,td{border:1px solid #bbb;padding:6px 8px;text-align:left;vertical-align:top}
+th{background:#e0e0e0}.preview{max-height:320px;overflow:auto;border:1px solid #ccc}
+.preview table{margin:0;font-size:12px}.grupo{margin:18px 0;border:1px solid #ccc;padding:12px;background:#fdfdfd}
+.grupo-titulo{font-weight:bold;font-size:16px;border-left:4px solid #333;padding-left:8px}
+.resumo{margin:10px 0;color:#555;font-size:13px}
+@media(max-width:600px){body{padding:8px}.container{padding:12px}button{width:100%;margin-right:0}.preview{overflow:auto}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Organizador de Cartões por Mês de Expiração</h1>
+<p class="info">O sistema mantém todas as colunas do arquivo original e separa os registros somente pelo mês da data de expiração, sem dividir por dia.</p>
+
+<div class="field">
+<label for="arquivo">1. Selecione o arquivo Excel (.xlsx ou .xls)</label>
+<input type="file" id="arquivo" accept=".xlsx,.xls">
+<div class="info">O arquivo é processado localmente no navegador. Nada é enviado para servidor.</div>
+</div>
+
+<div class="field">
+<label for="aba">2. Aba da planilha</label>
+<select id="aba" disabled><option value="">-- Carregue um arquivo primeiro --</option></select>
+</div>
+
+<div class="field">
+<label for="coluna">3. Coluna da data de expiração</label>
+<select id="coluna" disabled><option value="">-- Carregue um arquivo primeiro --</option></select>
+</div>
+
+<div class="field">
+<button id="processar" disabled>Organizar por mês</button>
+<button id="exportar" disabled>Exportar Excel organizado</button>
+<button id="limpar" disabled>Limpar</button>
+</div>
+
+<div id="status" class="status">Aguardando arquivo...</div>
+<div id="saida"></div>
+</div>
+
+<script>
+(function(){
+"use strict";
+const $=id=>document.getElementById(id);
+const arquivo=$("arquivo"), aba=$("aba"), coluna=$("coluna");
+const processar=$("processar"), exportar=$("exportar"), limpar=$("limpar");
+const status=$("status"), saida=$("saida");
+const MESES=["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
+let wb=null, linhas=[], cabecalhos=[], resultado=null, indiceData=-1;
+
+function mensagem(txt,tipo=""){status.textContent=txt;status.className="status"+(tipo?" "+tipo:"");}
+function resetResultado(){resultado=null;exportar.disabled=true;saida.innerHTML="";}
+function normalizar(txt){return String(txt||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();}
+function preencherAbas(){
+  aba.innerHTML="";
+  wb.SheetNames.forEach(nome=>{const o=document.createElement("option");o.value=nome;o.textContent=nome;aba.appendChild(o);});
+  aba.disabled=false;carregarAba(wb.SheetNames[0]);
+}
+function carregarAba(nome){
+  resetResultado();
+  linhas=XLSX.utils.sheet_to_json(wb.Sheets[nome],{header:1,defval:"",raw:true});
+  if(!linhas.length){mensagem("A aba selecionada está vazia.","erro");coluna.disabled=true;processar.disabled=true;return;}
+  cabecalhos=linhas[0].map((v,i)=>String(v==null||String(v).trim()===""?"Coluna "+(i+1):v));
+  coluna.innerHTML="";
+  cabecalhos.forEach((h,i)=>{const o=document.createElement("option");o.value=i;o.textContent=h+" (coluna "+(i+1)+")";coluna.appendChild(o);});
+  coluna.disabled=false;processar.disabled=false;limpar.disabled=false;
+  const achou=cabecalhos.findIndex(h=>{const n=normalizar(h);return n.includes("expir")||n.includes("vencimento");});
+  coluna.value=String(achou>=0?achou:0);
+  indiceData=Number(coluna.value);
+  preview();
+  mensagem('Aba "'+nome+'" carregada: '+Math.max(0,linhas.length-1)+" registro(s). Confirme a coluna de data de expiração.","ok");
+}
+function formatar(v){
+  if(v===null||v===undefined)return "";
+  if(v instanceof Date)return v.toLocaleDateString("pt-BR");
+  return String(v);
+}
+function preview(){
+  saida.innerHTML="";
+  const h=document.createElement("h2");h.textContent="Pré-visualização dos dados";saida.appendChild(h);
+  const wrap=document.createElement("div");wrap.className="preview";
+  const t=document.createElement("table"),thead=document.createElement("thead"),tr=document.createElement("tr");
+  cabecalhos.forEach(x=>{const th=document.createElement("th");th.textContent=x;tr.appendChild(th);});
+  thead.appendChild(tr);t.appendChild(thead);
+  const body=document.createElement("tbody");
+  for(let i=1;i<Math.min(linhas.length,21);i++){const r=document.createElement("tr");cabecalhos.forEach((_,j)=>{const td=document.createElement("td");td.textContent=formatar((linhas[i]||[])[j]);r.appendChild(td);});body.appendChild(r);}
+  t.appendChild(body);wrap.appendChild(t);saida.appendChild(wrap);
+  if(linhas.length>21){const p=document.createElement("p");p.className="aviso";p.textContent="Exibindo as 20 primeiras linhas.";saida.appendChild(p);}
+}
+function parseData(v){
+  if(v===null||v===undefined||v==="")return null;
+  if(v instanceof Date)return isNaN(v.getTime())?null:v;
+  if(typeof v==="number"){
+    if(v<1||v>73050)return null;
+    const p=XLSX.SSF.parse_date_code(v);return p?new Date(p.y,p.m-1,p.d):null;
+  }
+  const s=String(v).trim();if(!s)return null;
+  let m=s.match(/^(\d{1,4})[\/\-.](\d{1,2})[\/\-.](\d{1,4})/);
+  if(m){
+    let a=+m[1],b=+m[2],c=+m[3],y,mo,d;
+    if(m[1].length===4){y=a;mo=b;d=c;}else{d=a;mo=b;y=c;if(y<100)y+=y<50?2000:1900;}
+    if(y>0&&mo>=1&&mo<=12&&d>=1&&d<=31){const dt=new Date(y,mo-1,d);if(dt.getFullYear()===y&&dt.getMonth()===mo-1&&dt.getDate()===d)return dt;}
+  }
+  const native=new Date(s);return isNaN(native.getTime())?null:native;
+}
+arquivo.addEventListener("change",e=>{
+  resetResultado();const f=e.target.files[0];if(!f){mensagem("Nenhum arquivo selecionado.");return;}
+  if(typeof XLSX==="undefined"){mensagem("Não foi possível carregar a biblioteca Excel. Verifique sua conexão com a internet e atualize a página.","erro");return;}
+  mensagem("Lendo arquivo: "+f.name+"...");
+  const reader=new FileReader();
+  reader.onload=ev=>{try{wb=XLSX.read(new Uint8Array(ev.target.result),{type:"array",cellDates:true});preencherAbas();mensagem("Arquivo carregado. Selecione a aba e confirme a coluna de expiração.","ok");}catch(err){mensagem("Erro ao ler arquivo: "+err.message,"erro");}};
+  reader.onerror=()=>mensagem("Erro ao ler o arquivo.","erro");
+  reader.readAsArrayBuffer(f);
+});
+aba.addEventListener("change",()=>{if(aba.value)carregarAba(aba.value);});
+coluna.addEventListener("change",()=>{indiceData=Number(coluna.value);});
+processar.addEventListener("click",()=>{
+  indiceData=Number(coluna.value);
+  const porMes={},invalidas=[];let validas=0;
+  for(let i=1;i<linhas.length;i++){
+    const row=linhas[i]||[];
+    if(row.every(v=>v===""||v===null||v===undefined))continue;
+    const d=parseData(row[indiceData]);
+    if(!d){invalidas.push({linha:i+1,valor:row[indiceData]});continue;}
+    const mes=d.getMonth()+1;
+    if(!porMes[mes])porMes[mes]=[];
+    porMes[mes].push({linha:i+1,data:d,dados:row.slice()});validas++;
+  }
+  resultado={porMes,invalidas,validas,nomeColuna:cabecalhos[indiceData]};
+  renderResultado();
+  mensagem("Organização concluída.\nRegistros com data válida: "+validas+"\nRegistros sem data válida: "+invalidas.length,validas?"ok":"erro");
+  exportar.disabled=!validas;
+});
+function renderResultado(){
+  saida.innerHTML="";
+  const h=document.createElement("h2");h.textContent="Resultado — separado somente por mês de expiração";saida.appendChild(h);
+  const r=document.createElement("p");r.className="resumo";r.textContent="Datas válidas: "+resultado.validas+" | Datas vazias ou inválidas: "+resultado.invalidas.length;saida.appendChild(r);
+  Object.keys(resultado.porMes).map(Number).sort((a,b)=>a-b).forEach(mes=>{
+    const regs=resultado.porMes[mes];const g=document.createElement("section");g.className="grupo";
+    const titulo=document.createElement("div");titulo.className="grupo-titulo";titulo.textContent=MESES[mes-1]+" — "+regs.length+" registro(s)";g.appendChild(titulo);
+    const t=document.createElement("table"),thd=document.createElement("thead"),tr=document.createElement("tr");
+    const thl=document.createElement("th");thl.textContent="Linha original";tr.appendChild(thl);
+    cabecalhos.forEach(x=>{const th=document.createElement("th");th.textContent=x;tr.appendChild(th);});
+    thd.appendChild(tr);t.appendChild(thd);
+    const tb=document.createElement("tbody");
+    regs.forEach(reg=>{const row=document.createElement("tr");const td=document.createElement("td");td.textContent=reg.linha;row.appendChild(td);
+      cabecalhos.forEach((_,i)=>{const cell=document.createElement("td");cell.textContent=i===indiceData?reg.data.toLocaleDateString("pt-BR"):formatar(reg.dados[i]);row.appendChild(cell);});
+      tb.appendChild(row);});
+    t.appendChild(tb);g.appendChild(t);saida.appendChild(g);
+  });
+  if(resultado.invalidas.length){const h2=document.createElement("h2");h2.textContent="Registros sem data de expiração válida";saida.appendChild(h2);
+    const t=document.createElement("table"),tr=document.createElement("tr");
+    ["Linha original","Valor na coluna de expiração"].forEach(x=>{const th=document.createElement("th");th.textContent=x;tr.appendChild(th);});t.appendChild(tr);
+    resultado.invalidas.forEach(x=>{const r=document.createElement("tr");[x.linha,formatar(x.valor)||"(vazio)"].forEach(v=>{const td=document.createElement("td");td.textContent=v;r.appendChild(td);});t.appendChild(r);});saida.appendChild(t);}
+}
+exportar.addEventListener("click",()=>{
+  if(!resultado)return;
+  const novo=XLSX.utils.book_new();
+  const meses=Object.keys(resultado.porMes).map(Number).sort((a,b)=>a-b);
+  const resumo=[["Resumo — cartões por mês de expiração"],["Coluna utilizada",resultado.nomeColuna],["Total de registros válidos",resultado.validas],["Registros sem data válida",resultado.invalidas.length],[],["Mês","Quantidade"]];
+  meses.forEach(m=>resumo.push([MESES[m-1],resultado.porMes[m].length]));
+  XLSX.utils.book_append_sheet(novo,XLSX.utils.aoa_to_sheet(resumo),"Resumo");
+  meses.forEach(m=>{
+    const aoa=[cabecalhos];
+    resultado.porMes[m].forEach(reg=>{
+      const row=reg.dados.slice();
+      row[indiceData]=reg.data.toLocaleDateString("pt-BR");
+      aoa.push(row);
+    });
+    XLSX.utils.book_append_sheet(novo,XLSX.utils.aoa_to_sheet(aoa),String(m).padStart(2,"0")+" - "+MESES[m-1]);
+  });
+  if(resultado.invalidas.length){
+    const aoa=[["Linha original","Valor na coluna de expiração"]];
+    resultado.invalidas.forEach(x=>aoa.push([x.linha,x.valor]));
+    XLSX.utils.book_append_sheet(novo,XLSX.utils.aoa_to_sheet(aoa),"Sem data valida");
+  }
+  const agora=new Date(),stamp=agora.getFullYear()+String(agora.getMonth()+1).padStart(2,"0")+String(agora.getDate()).padStart(2,"0");
+  XLSX.writeFile(novo,"cartoes_por_mes_expiracao_"+stamp+".xlsx");
+  mensagem("Arquivo Excel organizado por mês exportado com sucesso.","ok");
+});
+limpar.addEventListener("click",()=>{
+  arquivo.value="";wb=null;linhas=[];cabecalhos=[];resultado=null;indiceData=-1;saida.innerHTML="";
+  aba.innerHTML='<option value="">-- Carregue um arquivo primeiro --</option>';aba.disabled=true;
+  coluna.innerHTML='<option value="">-- Carregue um arquivo primeiro --</option>';coluna.disabled=true;
+  processar.disabled=true;exportar.disabled=true;limpar.disabled=true;mensagem("Aguardando arquivo...");
+});
+})();
+</script>
+</body>
+</html>
